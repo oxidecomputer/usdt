@@ -482,17 +482,34 @@ mod tests {
     /// * Each of these forms with a second invisible group around the first. For
     ///   example, `<group><group>&str</group></group>`. This form can be produced
     ///   by nested declarative macro calls.
+    /// * Also, parens in any of the positions, e.g., `(&str)` and `&(str)`.
+    /// * Combinations of groups and parens, e.g., `(<group>&str</group>)` and
+    ///   `&(<group>str</group>)`. Declarative macros can produce this with
+    ///   expressions like `($t)` or `&($t)`.
     fn grouped_forms(name: &str) -> Vec<syn::Type> {
         let whole = invisible_group(name);
         let whole_twice = Group::new(Delimiter::None, quote! { #whole });
-        let mut forms = vec![quote! { #whole }, quote! { #whole_twice }];
+        let mut forms = vec![
+            quote! { #whole },
+            quote! { #whole_twice },
+            format!("({name})")
+                .parse()
+                .expect("parenthesized type parses as tokens"),
+            quote! { (#whole) },
+        ];
         for prefix in ["&", "*const"] {
             if let Some(rest) = name.strip_prefix(prefix) {
-                let prefix: TokenStream = prefix.parse().expect("prefix parses as tokens");
+                let prefix_tokens: TokenStream = prefix.parse().expect("prefix parses as tokens");
                 let inner = invisible_group(rest);
                 let inner_twice = Group::new(Delimiter::None, quote! { #inner });
-                forms.push(quote! { #prefix #inner });
-                forms.push(quote! { #prefix #inner_twice });
+                forms.push(quote! { #prefix_tokens #inner });
+                forms.push(quote! { #prefix_tokens #inner_twice });
+                forms.push(
+                    format!("{prefix} ({rest})")
+                        .parse()
+                        .expect("parenthesized type parses as tokens"),
+                );
+                forms.push(quote! { #prefix_tokens (#inner) });
             }
         }
         forms

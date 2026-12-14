@@ -103,11 +103,13 @@ fn shared_slice_elem_type(reference: &syn::TypeReference) -> Option<&syn::Type> 
 
 /// Descend into type groups.
 ///
-/// This handles declarative macro `$t:ty` fragments.
+/// This handles declarative macro `$t:ty` fragments, and descends into
+/// parenthesized types like `(String)`.
 pub fn peel_type_groups(mut ty: &syn::Type) -> &syn::Type {
     loop {
         match ty {
             syn::Type::Group(group) => ty = &group.elem,
+            syn::Type::Paren(paren) => ty = &paren.elem,
             _ => return ty,
         }
     }
