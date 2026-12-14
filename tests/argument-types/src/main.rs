@@ -16,6 +16,7 @@
 // limitations under the License.
 
 use serde::Serialize;
+use std::net::{IpAddr, Ipv4Addr};
 
 /// Most struct or tuple types implementing serde::Serialize may be used in probes.
 #[derive(Default, Clone, Serialize)]
@@ -60,8 +61,66 @@ mod refs {
     fn serializable_as_reference(_: &crate::Arg) {}
 }
 
+/// Define a group of probes.
+///
+/// This tests that we strip invisible groups as added by `ty`.
+macro_rules! define_grouped_probes {
+    ($($probe:ident($($arg:ident: $arg_ty:ty),*);)*) => {
+        #[usdt::provider]
+        mod grouped {
+            $(fn $probe($($arg: $arg_ty),*) {})*
+        }
+    };
+}
+
+define_grouped_probes! {
+    integer(value: u32);
+    string_value(value: String);
+    str_ref(value: &str);
+    unique_id(value: usdt::UniqueId);
+    serializable(value: std::net::IpAddr);
+    serializable_crate(value: crate::Arg);
+    serializable_ref(value: &crate::Arg);
+    slice(value: &[u8]);
+    tuple(value: (u8, &[u8]));
+}
+
+/// This macro specifies `&T`, where `T` is the macro argument (so an invisible
+/// group).
+macro_rules! define_borrowed_probes {
+    ($($probe:ident($arg_ty:ty);)*) => {
+        #[usdt::provider]
+        mod borrowed {
+            $(fn $probe(value: &$arg_ty) {})*
+        }
+    };
+}
+
+define_borrowed_probes! {
+    borrowed_str(str);
+    borrowed_slice([u8]);
+    borrowed_serializable(std::net::IpAddr);
+}
+
+/// This is the same as `define_borrowed_probes`, but for a `*const T` pointer
+/// where `T` is a group.
+macro_rules! define_pointer_probes {
+    ($($probe:ident($arg_ty:ty);)*) => {
+        #[usdt::provider]
+        mod pointer {
+            $(fn $probe(value: *const $arg_ty) {})*
+        }
+    };
+}
+
+define_pointer_probes! {
+    pointer_u8(u8);
+    pointer_i64(i64);
+}
+
 fn main() {
     usdt::register_probes().unwrap();
+    fire_grouped_probes();
 
     // Probe macros internally take a _reference_ to the data whenever possible. This means probes
     // that accept a type by value...
@@ -125,6 +184,42 @@ fn main() {
 
     // This line will fail to compile, indicating that `arg` is borrowed after it's been moved.
     // println!("{:#?}", arg.x);
+}
+
+fn fire_grouped_probes() {
+    let addr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let bytes = vec![0_u8, 1, 2];
+    let arg = crate::Arg::default();
+    let small: u8 = 7;
+    let large: i64 = 7;
+
+    grouped::integer!(|| 1_u32);
+    grouped::string_value!(|| "borrowed");
+    grouped::string_value!(|| String::from("owned"));
+    grouped::str_ref!(|| "borrowed");
+    grouped::str_ref!(|| String::from("owned"));
+    grouped::unique_id!(usdt::UniqueId::new);
+    grouped::serializable!(|| addr);
+    grouped::serializable_crate!(|| &arg);
+    grouped::serializable_ref!(|| &arg);
+    grouped::slice!(|| &bytes);
+    grouped::slice!(|| &bytes[..]);
+    grouped::tuple!(|| (0, &bytes[..]));
+
+    borrowed::borrowed_str!(|| "borrowed");
+    // This line tests that usdt treats `&$arg_ty` with `[u8]` as a slice
+    // reference.
+    //
+    // For a hand-written `&[u8]` argument, the probe macro accepts any value
+    // that implements `AsRef<[u8]>`, such as the `&Vec<u8>` here. If `usdt`
+    // didn't strip out invisble groups, it would only accept values that
+    // implement `Borrow<[u8]>`, and this line fails to compile because
+    // `&Vec<u8>` doesn't implement `Borrow<[u8]>`.
+    borrowed::borrowed_slice!(|| &bytes);
+    borrowed::borrowed_serializable!(|| &addr);
+
+    pointer::pointer_u8!(|| &small as *const u8);
+    pointer::pointer_i64!(|| &large as *const i64);
 }
 
 #[test]

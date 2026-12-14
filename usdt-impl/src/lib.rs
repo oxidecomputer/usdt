@@ -33,6 +33,10 @@ mod internal;
 #[cfg_attr(usdt_backend_noop, allow(dead_code))]
 mod common;
 
+/// Private helper used by usdt-attr-macro.
+#[doc(hidden)]
+pub use common::peel_type_groups;
+
 /// Register an application's probe points with DTrace.
 ///
 /// This function collects information about the probe points defined in an application and ensures

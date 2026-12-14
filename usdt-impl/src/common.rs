@@ -94,10 +94,22 @@ pub fn construct_type_check(
 }
 
 fn shared_slice_elem_type(reference: &syn::TypeReference) -> Option<&syn::Type> {
-    if let syn::Type::Slice(slice) = &*reference.elem {
+    if let syn::Type::Slice(slice) = peel_type_groups(&reference.elem) {
         Some(&*slice.elem)
     } else {
         None
+    }
+}
+
+/// Descend into type groups.
+///
+/// This handles declarative macro `$t:ty` fragments.
+pub fn peel_type_groups(mut ty: &syn::Type) -> &syn::Type {
+    loop {
+        match ty {
+            syn::Type::Group(group) => ty = &group.elem,
+            _ => return ty,
+        }
     }
 }
 
@@ -241,6 +253,7 @@ mod tests {
     use dtrace_parser::DataType as DType;
     use dtrace_parser::Integer;
     use dtrace_parser::Sign;
+    use proc_macro2::{Delimiter, Group};
 
     #[test]
     fn test_construct_type_check_empty() {
@@ -303,6 +316,27 @@ mod tests {
         let provider = "provider";
         let probe = "probe";
         let types = &[DataType::Serializable(syn::parse_str("&[u8]").unwrap())];
+        let use_statements = vec![];
+        let expected = quote! {
+            #[allow(unused_imports)]
+            #[allow(non_snake_case)]
+            fn __usdt_private_provider_probe_type_check(_: impl AsRef<[u8]>) { }
+            let _ = || {
+                __usdt_private_provider_probe_type_check(args.0);
+            };
+        };
+        let block = construct_type_check(provider, probe, &use_statements, types);
+        assert_eq!(block.to_string(), expected.to_string());
+    }
+
+    #[test]
+    fn test_construct_type_check_with_grouped_shared_slice() {
+        let provider = "provider";
+        let probe = "probe";
+        let slice = Group::new(Delimiter::None, quote! { [u8] });
+        let types = &[DataType::Serializable(
+            syn::parse2(quote! { & #slice }).unwrap(),
+        )];
         let use_statements = vec![];
         let expected = quote! {
             #[allow(unused_imports)]
