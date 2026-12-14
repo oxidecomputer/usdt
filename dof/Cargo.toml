@@ -8,7 +8,7 @@ repository = "https://github.com/oxidecomputer/usdt.git"
 
 [dependencies]
 goblin = { version = "0.10", optional = true, features = ["elf64", "mach64"] }
-pretty-hex = { version = "0.4", optional = true }
+pretty-hex = { version = "0.5", optional = true }
 thiserror = "2"
 zerocopy = { version = "0.8.50", features = [ "derive" ] }
 serde = { version = "1", features = [ "derive" ] }
