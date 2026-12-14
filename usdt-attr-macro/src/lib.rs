@@ -18,7 +18,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use serde_tokenstream::from_tokenstream;
 use syn::spanned::Spanned;
-use usdt_impl::{CompileProvidersConfig, DataType, Probe, Provider};
+use usdt_impl::{peel_type_groups, CompileProvidersConfig, DataType, Probe, Provider};
 
 /// Generate a provider from functions defined in a Rust module.
 #[proc_macro_attribute]
@@ -174,6 +174,7 @@ fn parse_probe_argument(
     fn_index: usize,
     arg_index: usize,
 ) -> syn::Result<(Option<TokenStream>, DataType)> {
+    let item = peel_type_groups(item);
     match item {
         syn::Type::Path(ref path) => {
             let last_ident = &path
@@ -203,7 +204,7 @@ fn parse_probe_argument(
                     return Err(syn::Error::new(item.span(), "Pointer types must be const"));
                 }
             }
-            let ty = &*pointer.elem;
+            let ty = peel_type_groups(&pointer.elem);
             if let syn::Type::Path(ref path) = ty {
                 let last_ident = &path
                     .path
@@ -423,6 +424,7 @@ mod tests {
     use dtrace_parser::DataType as DType;
     use dtrace_parser::Integer;
     use dtrace_parser::Sign;
+    use proc_macro2::{Delimiter, Group};
     use rstest::rstest;
 
     #[test]
@@ -463,6 +465,42 @@ mod tests {
         data_type_from_path(&syn::parse_str("std::net::IpAddr").unwrap(), false);
     }
 
+    /// Build an invisible group, modeling how `$t:ty` arguments to declarative
+    /// macros work.
+    fn invisible_group(ty: &str) -> Group {
+        let tokens: TokenStream = ty.parse().expect("type parses as tokens");
+        Group::new(Delimiter::None, tokens)
+    }
+
+    /// Return the forms a declarative macro can produce for the type `name`:
+    ///
+    /// * The whole type in an invisible group. For example, for `&str`,
+    ///   `<group>&str</group>`.
+    /// * For a reference or pointer, a similar reference or pointer to the inner
+    ///   type in an invisible group. For example, for `&str`,
+    ///   `&<group>str</group>`.
+    /// * Each of these forms with a second invisible group around the first. For
+    ///   example, `<group><group>&str</group></group>`. This form can be produced
+    ///   by nested declarative macro calls.
+    fn grouped_forms(name: &str) -> Vec<syn::Type> {
+        let whole = invisible_group(name);
+        let whole_twice = Group::new(Delimiter::None, quote! { #whole });
+        let mut forms = vec![quote! { #whole }, quote! { #whole_twice }];
+        for prefix in ["&", "*const"] {
+            if let Some(rest) = name.strip_prefix(prefix) {
+                let prefix: TokenStream = prefix.parse().expect("prefix parses as tokens");
+                let inner = invisible_group(rest);
+                let inner_twice = Group::new(Delimiter::None, quote! { #inner });
+                forms.push(quote! { #prefix #inner });
+                forms.push(quote! { #prefix #inner_twice });
+            }
+        }
+        forms
+            .into_iter()
+            .map(|tokens| syn::parse2(tokens).expect("grouped form parses as a type"))
+            .collect()
+    }
+
     #[rstest]
     #[case("u8", DType::Integer(Integer { sign: Sign::Unsigned, width: BitWidth::Bit8 }))]
     #[case("*const u8", DType::Pointer(Integer { sign: Sign::Unsigned, width: BitWidth::Bit8}))]
@@ -476,6 +514,21 @@ mod tests {
         let out = parse_probe_argument(&arg, 0, 0).unwrap();
         assert!(out.0.is_none());
         assert_eq!(out.1, DataType::Native(ty));
+
+        for grouped in grouped_forms(name) {
+            let out = parse_probe_argument(&grouped, 0, 0).unwrap();
+            assert!(
+                out.0.is_none(),
+                "{} has no serialize check",
+                quote! { #grouped },
+            );
+            assert_eq!(
+                out.1,
+                DataType::Native(ty),
+                "{} is a native type",
+                quote! { #grouped },
+            );
+        }
     }
 
     #[rstest]
@@ -485,7 +538,22 @@ mod tests {
         let ty = syn::parse_str(arg).unwrap();
         let out = parse_probe_argument(&ty, 0, 0).unwrap();
         assert!(out.0.is_none());
-        assert_eq!(out.1, DataType::UniqueId)
+        assert_eq!(out.1, DataType::UniqueId);
+
+        for grouped in grouped_forms(arg) {
+            let out = parse_probe_argument(&grouped, 0, 0).unwrap();
+            assert!(
+                out.0.is_none(),
+                "{} has no serialize check",
+                quote! { #grouped },
+            );
+            assert_eq!(
+                out.1,
+                DataType::UniqueId,
+                "{} is a unique ID",
+                quote! { #grouped },
+            );
+        }
     }
 
     #[rstest]
@@ -493,6 +561,9 @@ mod tests {
     #[case("&std::net::IpAddr")]
     #[case("&SomeType")]
     #[case("&&[u8]")]
+    #[case("&[u8]")]
+    #[case("[u8; 4]")]
+    #[case("(u8, &[u8])")]
     fn test_parse_probe_argument_serializable(#[case] name: &str) {
         let ty = syn::parse_str(name).unwrap();
         let out = parse_probe_argument(&ty, 0, 0).unwrap();
@@ -502,6 +573,29 @@ mod tests {
             println!("{}", quote! { #chk });
             println!("{}", quote! { #ty });
         }
+
+        for grouped in grouped_forms(name) {
+            let (check, data_type) = parse_probe_argument(&grouped, 0, 0).unwrap();
+            assert!(
+                check.is_some(),
+                "{} has a serialize check",
+                quote! { #grouped },
+            );
+            let DataType::Serializable(_) = data_type else {
+                panic!("{} is serializable", quote! { #grouped });
+            };
+        }
+    }
+
+    #[test]
+    fn test_parse_probe_argument_pointer_to_group_non_integer() {
+        let group = invisible_group("String");
+        let ty: syn::Type = syn::parse2(quote! { *const #group }).unwrap();
+        let error = parse_probe_argument(&ty, 0, 0).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Only pointers to integer types are supported"
+        );
     }
 
     #[test]
